@@ -3350,13 +3350,48 @@
       let modalTempState = { visited: false, wantToGo: false };
       let toastTimer = null;
 
+      function findPhotoKey(photoVal) {
+        if (!photoVal) return null;
+        for (const [k, v] of Object.entries(PHOTO_MAP)) {
+          if (v === photoVal) return k;
+        }
+        return null;
+      }
+
+      function hydrateCustomBuilding(item) {
+        const photo = item.photoKey && PHOTO_MAP[item.photoKey]
+          ? PHOTO_MAP[item.photoKey]
+          : (item.photo || PHOTO_MAP.concrete);
+        const clone = { ...item, isCustom: true, photo };
+        delete clone.photoKey;
+        return clone;
+      }
+
+      function mergeStoredRecords(recordList, customList) {
+        const recordMap = new Map((recordList || []).filter(r => r && r.id).map(r => [r.id, r]));
+        const merged = structuredClone(INITIAL_BUILDINGS).map(b => {
+          const old = recordMap.get(b.id);
+          return old
+            ? { ...b, visited: Boolean(old.visited), visitDate: old.visitDate || '', note: old.note || '', wantToGo: Boolean(old.wantToGo) }
+            : b;
+        });
+        const customs = (customList || []).filter(item => item && item.id).map(hydrateCustomBuilding);
+        return [...customs, ...merged];
+      }
+
       function loadState() {
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (raw) {
             const parsed = JSON.parse(raw);
+            if (parsed && !Array.isArray(parsed) && Array.isArray(parsed.records)) {
+              return mergeStoredRecords(parsed.records, parsed.customBuildings);
+            }
             if (Array.isArray(parsed) && parsed.length > 0) {
-              return parsed;
+              return mergeStoredRecords(
+                parsed.filter(item => !item.isCustom),
+                parsed.filter(item => item.isCustom)
+              );
             }
           }
           for (const legacyKey of LEGACY_STORAGE_KEYS) {
@@ -3364,16 +3399,10 @@
             if (legacyRaw) {
               const legacyParsed = JSON.parse(legacyRaw);
               if (Array.isArray(legacyParsed)) {
-                const legacyMap = new Map(legacyParsed.map(item => [item.id, item]));
-                const merged = structuredClone(INITIAL_BUILDINGS).map(b => {
-                  const old = legacyMap.get(b.id);
-                  return old ? { ...b, visited: Boolean(old.visited), visitDate: old.visitDate || '', note: old.note || '', wantToGo: Boolean(old.wantToGo) } : b;
-                });
-                const customs = legacyParsed.filter(item => item.isCustom).map(item => ({
-                  ...item,
-                  photo: item.photo || PHOTO_MAP.concrete
-                }));
-                return [...customs, ...merged];
+                return mergeStoredRecords(
+                  legacyParsed.filter(item => !item.isCustom),
+                  legacyParsed.filter(item => item.isCustom)
+                );
               }
             }
           }
@@ -3410,7 +3439,30 @@
 
       function saveState() {
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(buildings));
+          const compactState = {
+            v: 2,
+            records: buildings
+              .filter(b => !b.isCustom && (b.visited || b.wantToGo || b.note || b.visitDate))
+              .map(b => ({
+                id: b.id,
+                visited: Boolean(b.visited),
+                visitDate: b.visitDate || '',
+                note: b.note || '',
+                wantToGo: Boolean(b.wantToGo)
+              })),
+            customBuildings: buildings
+              .filter(b => b.isCustom)
+              .map(b => {
+                const pKey = findPhotoKey(b.photo);
+                if (pKey) {
+                  const copy = { ...b, photoKey: pKey };
+                  delete copy.photo;
+                  return copy;
+                }
+                return b;
+              })
+          };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(compactState));
           return true;
         } catch (e) {
           const isQuota = e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22 || e.code === 1014);
